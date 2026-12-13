@@ -3,7 +3,7 @@
 This repository contains the complete Aeropulse workspace:
 
 - [`AEROPULSE`](./AEROPULSE/)
-  - Streamlit dashboard
+  - Streamlit dashboard - https://aero-pulse-r6hp2xkhsdozahroyqdawf.streamlit.app/
   - Series-hybrid propulsion mission simulation
   - Battery/BMS models
   - NSGA-II optimization
