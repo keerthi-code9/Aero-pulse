@@ -287,7 +287,7 @@ The test suite covers:
 Run:
 
 ```powershell
-cd D:\aeropuse_keer\you-are-an-aerospace-propulsion-engineer-2
+cd D:\aeropuse_keer\AEROPULSE
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
@@ -309,7 +309,7 @@ cd D:\aeropuse_keer\you-are-an-aerospace-propulsion-engineer-2
 ## Run the dashboard
 
 ```powershell
-cd D:\aeropuse_keer\you-are-an-aerospace-propulsion-engineer-2
+cd D:\aeropuse_keer\AEROPULSE
 .\.venv\Scripts\streamlit.exe run app.py
 ```
 

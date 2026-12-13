@@ -2,7 +2,7 @@
 
 This repository contains the complete Aeropulse workspace:
 
-- [`aeropulse-python`](./you-are-an-aerospace-propulsion-engineer-2/)
+- [`AEROPULSE`](./AEROPULSE/)
   - Streamlit dashboard
   - Series-hybrid propulsion mission simulation
   - Battery/BMS models
@@ -16,7 +16,7 @@ This repository contains the complete Aeropulse workspace:
 
 ```text
 aeropuse_keer/
-├── you-are-an-aerospace-propulsion-engineer-2/
+├── AEROPULSE/
 │   ├── app.py
 │   ├── models.py
 │   ├── mission_sim.py
@@ -37,7 +37,7 @@ aeropuse_keer/
 ## Aeropulse Python dashboard
 
 ```powershell
-cd .\you-are-an-aerospace-propulsion-engineer-2
+cd .\AEROPULSE
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
