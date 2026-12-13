@@ -1,0 +1,17 @@
+:root{--ink:#0f1d36;--mut:#5b6b85;--line:#d5dce6;--acc:#2f6fd6;--panel:#fff}
+*{box-sizing:border-box}html,body,#root{height:100%;margin:0}
+body{font:13px/1.4 "IBM Plex Sans","Segoe UI",Arial,sans-serif;color:var(--ink);background:#eef1f5}
+.app{display:grid;height:100%;grid-template-columns:236px 1fr 232px;grid-template-rows:42px 1fr}
+header{grid-column:1/4;display:flex;gap:14px;align-items:center;padding:0 14px;background:#0f1d36;color:#fff}header span{color:#9db4dc;font-size:12px}
+.panel{background:var(--panel);overflow:auto;padding:12px}.left{border-right:1px solid var(--line)}.right{border-left:1px solid var(--line)}
+h3{margin:12px 0 6px;font-size:12px;color:var(--acc)}h3:first-child{margin-top:0}
+.row{display:grid;grid-template-columns:1fr 66px;gap:2px 6px;margin-bottom:7px;align-items:center}.row label{color:var(--mut)}.u{opacity:.7}
+.row input[type=range]{grid-column:1/3;width:100%;accent-color:var(--acc)}.num{width:66px;font:inherit;padding:1px 4px;border:1px solid var(--line);border-radius:3px}
+button{font:inherit;color:var(--ink);background:#fff;border:1px solid var(--line);padding:4px 9px;border-radius:3px;cursor:pointer}button:hover{border-color:var(--acc)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+main{position:relative;min-width:0;background:linear-gradient(#f9fbfd,#e8edf4)}main canvas{display:block}
+.camera{position:absolute;z-index:2;left:10px;top:10px;display:flex;gap:4px;flex-wrap:wrap;align-items:center}.chk{background:#fff;border:1px solid var(--line);padding:3px 8px;border-radius:3px}
+.hint{position:absolute;left:10px;bottom:8px;color:var(--mut);font-size:12px;pointer-events:none}
+table{width:100%;border-collapse:collapse}td{padding:3px 0;border-bottom:1px solid var(--line)}td:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.note{color:var(--mut);font-size:11px}
+@media(max-width:900px){.app{grid-template-columns:1fr;grid-template-rows:42px 60vh auto auto}header{grid-column:1}main{order:-1;grid-row:2}}

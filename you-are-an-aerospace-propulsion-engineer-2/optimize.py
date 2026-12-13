@@ -1,0 +1,260 @@
+"""NSGA-II multi-objective sizing and EMS optimization."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
+
+import numpy as np
+import pandas as pd
+
+from ems import make_ems
+from mission_sim import MissionProfile, simulate_mission
+from models import HardwareConfig, ModelAssumptions, total_aircraft_mass_kg
+from battery.chemistry import CELL_PROFILES
+from battery.pack import BatteryPackConfig, size_pack
+
+
+@dataclass(frozen=True)
+class OptimizationConfig:
+    population_size: int = 24
+    generations: int = 12
+    seed: int = 7
+    crossover_prob: float = 0.9
+    mutation_eta: float = 20.0
+    output_dir: str = "outputs"
+    mtow_limit_kg: float = 1000.0
+    payload_mass_kg: float = 200.0
+    allocated_structure_mass_kg: float = 430.0
+    # Bounds: engine, generator, battery peak power, fuel, EMS settings,
+    # chemistry index and Ns/Np. Cell counts determine usable pack capacity.
+    xl: Tuple[float, ...] = (45.0, 50.0, 45.0, 30.0, 1.0, 45.0, 0.25, 0.75, 0.25, 0.05, 0.0, 16.0, 8.0)
+    xu: Tuple[float, ...] = (120.0, 130.0, 120.0, 180.0, 3.99, 120.0, 0.45, 0.98, 2.50, 0.60, 3.99, 60.0, 120.0)
+
+
+DV_NAMES = [
+    "turbine_rating_kw",
+    "generator_rating_kw",
+    "battery_peak_power_kw",
+    "fuel_mass_kg",
+    "ems_tier_raw",
+    "generator_setpoint_kw",
+    "target_soc_low",
+    "target_soc_high",
+    "max_charge_c_rate",
+    "ecms_equivalence_factor",
+    "battery_profile_raw",
+    "battery_series_cells_raw",
+    "battery_parallel_cells_raw",
+]
+
+OBJ_NAMES = ["neg_endurance_h", "fuel_burned_kg", "degradation_proxy", "neg_efficiency", "total_mass_kg"]
+
+
+def decode_design(x: np.ndarray) -> tuple[HardwareConfig, Any, Dict[str, Any]]:
+    """Map continuous NSGA-II variables into hardware and EMS objects."""
+
+    vals = {name: float(value) for name, value in zip(DV_NAMES, x)}
+    tier = int(np.clip(np.floor(vals["ems_tier_raw"]), 1, 3))
+    low = min(vals["target_soc_low"], vals["target_soc_high"] - 0.05)
+    high = max(vals["target_soc_high"], low + 0.05)
+    profile_ids = list(CELL_PROFILES)
+    profile_index = int(np.clip(np.floor(vals["battery_profile_raw"]), 0, len(profile_ids) - 1))
+    pack_cfg = BatteryPackConfig(
+        profile_id=profile_ids[profile_index],
+        series_cells=int(round(vals["battery_series_cells_raw"])),
+        parallel_cells=int(round(vals["battery_parallel_cells_raw"])),
+    )
+    pack = size_pack(pack_cfg)
+    cfg = HardwareConfig(
+        turbine_rating_kw=vals["turbine_rating_kw"],
+        generator_rating_kw=vals["generator_rating_kw"],
+        motor_rating_kw=120.0,
+        battery_capacity_kwh=pack.energy_wh / 1000.0,
+        battery_peak_power_kw=vals["battery_peak_power_kw"],
+        fuel_mass_kg=vals["fuel_mass_kg"],
+    )
+    ems = make_ems(
+        tier=tier,
+        generator_setpoint_kw=vals["generator_setpoint_kw"],
+        target_soc_low=low,
+        target_soc_high=min(high, 1.0),
+        max_charge_c_rate=vals["max_charge_c_rate"],
+        equivalence_factor_kg_per_kwh=vals["ecms_equivalence_factor"],
+    )
+    vals["ems_tier"] = tier
+    vals["target_soc_low"] = low
+    vals["target_soc_high"] = min(high, 1.0)
+    vals["battery_profile_id"] = profile_ids[profile_index]
+    vals["battery_capacity_kwh"] = pack.energy_wh / 1000.0
+    vals["battery_series_cells"] = pack.series_cells
+    vals["battery_parallel_cells"] = pack.parallel_cells
+    return cfg, ems, vals
+
+
+def evaluate_design(
+    x: np.ndarray,
+    mission: MissionProfile,
+    assumptions: ModelAssumptions,
+    opt_cfg: OptimizationConfig,
+) -> tuple[np.ndarray, np.ndarray, Dict[str, Any]]:
+    cfg, ems, vals = decode_design(x)
+    result = simulate_mission(
+        cfg,
+        ems,
+        mission=mission,
+        assumptions=assumptions,
+        stop_on_violation=True,
+        payload_mass_kg=opt_cfg.payload_mass_kg,
+        allocated_structure_mass_kg=opt_cfg.allocated_structure_mass_kg,
+        battery_pack=BatteryPackConfig(
+            profile_id=vals["battery_profile_id"],
+            series_cells=int(vals["battery_series_cells"]),
+            parallel_cells=int(vals["battery_parallel_cells"]),
+        ),
+    )
+    objectives = np.array(
+        [
+            -result.endurance_h,
+            result.fuel_burned_kg,
+            result.degradation_proxy,
+            -result.mission_avg_efficiency,
+            result.total_mass_kg,
+        ],
+        dtype=float,
+    )
+    mtow_violation = max(0.0, result.total_mass_kg - opt_cfg.mtow_limit_kg)
+    sim_violation = 0.0 if result.success else 1.0
+    bms_events = float(result.history.get("bms_protection_events", np.array([0]))[-1]) if len(result.history.get("bms_protection_events", [])) else 0.0
+    constraints = np.array([mtow_violation, sim_violation, bms_events], dtype=float)
+    row = {
+        **vals,
+        **{name: obj for name, obj in zip(OBJ_NAMES, objectives)},
+        "endurance_h": result.endurance_h,
+        "efficiency": result.mission_avg_efficiency,
+        "mission_success": result.success,
+        "first_violation": result.first_violation or "",
+        "final_soc": result.final_soc,
+        "total_mass_kg": result.total_mass_kg,
+        "battery_chemistry": vals["battery_profile_id"],
+        "battery_series_cells": vals["battery_series_cells"],
+        "battery_parallel_cells": vals["battery_parallel_cells"],
+    }
+    return objectives, constraints, row
+
+
+def _import_pymoo() -> Dict[str, Any]:
+    try:
+        from pymoo.algorithms.moo.nsga2 import NSGA2
+        from pymoo.core.problem import ElementwiseProblem
+        from pymoo.core.sampling import Sampling
+        from pymoo.indicators.hv import HV
+        from pymoo.operators.crossover.sbx import SBX
+        from pymoo.operators.mutation.pm import PM
+        from pymoo.optimize import minimize
+        from pymoo.termination import get_termination
+    except ImportError as exc:
+        raise ImportError(
+            "pymoo is required for NSGA-II. Install dependencies with "
+            "`python -m pip install -r requirements.txt`."
+        ) from exc
+    return locals()
+
+
+def run_optimization(
+    opt_cfg: OptimizationConfig | None = None,
+    mission: MissionProfile | None = None,
+    assumptions: ModelAssumptions | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Run NSGA-II and write Pareto CSV plus hypervolume log."""
+
+    opt_cfg = opt_cfg or OptimizationConfig()
+    mission = mission or MissionProfile()
+    assumptions = assumptions or ModelAssumptions()
+    pymoo = _import_pymoo()
+    ElementwiseProblem = pymoo["ElementwiseProblem"]
+    Sampling = pymoo["Sampling"]
+
+    class HybridUAVProblem(ElementwiseProblem):
+        def __init__(self) -> None:
+            super().__init__(
+                n_var=len(DV_NAMES),
+                n_obj=len(OBJ_NAMES),
+                n_ieq_constr=3,
+                xl=np.array(opt_cfg.xl),
+                xu=np.array(opt_cfg.xu),
+            )
+
+        def _evaluate(self, x: np.ndarray, out: Dict[str, Any], *args: Any, **kwargs: Any) -> None:
+            f, g, _ = evaluate_design(x, mission, assumptions, opt_cfg)
+            out["F"] = f
+            out["G"] = g
+
+    class FeasibleSeedSampling(Sampling):
+        """Keep one known feasible NMC reference candidate in small populations."""
+
+        def _do(self, problem, n_samples, **kwargs):
+            rng = kwargs.get("random_state", np.random)
+            samples = problem.xl + rng.random((n_samples, problem.n_var)) * (problem.xu - problem.xl)
+            if n_samples:
+                seed = np.array([110.0, 100.0, 65.0, 80.0, 1.5, 58.0, 0.35, 0.90, 1.0, 0.22, 1.0, 28.0, 48.0])
+                samples[0] = np.clip(seed, problem.xl, problem.xu)
+            return samples
+
+    algorithm = pymoo["NSGA2"](
+        pop_size=opt_cfg.population_size,
+        sampling=FeasibleSeedSampling(),
+        crossover=pymoo["SBX"](prob=opt_cfg.crossover_prob, eta=15),
+        mutation=pymoo["PM"](eta=opt_cfg.mutation_eta),
+        eliminate_duplicates=True,
+    )
+    termination = pymoo["get_termination"]("n_gen", opt_cfg.generations)
+    problem = HybridUAVProblem()
+    res = pymoo["minimize"](
+        problem,
+        algorithm,
+        termination,
+        seed=opt_cfg.seed,
+        save_history=True,
+        verbose=False,
+    )
+
+    rows: List[Dict[str, Any]] = []
+    if res.X is not None:
+        for x in np.atleast_2d(res.X):
+            _, _, row = evaluate_design(x, mission, assumptions, opt_cfg)
+            rows.append(row)
+    pareto_columns = list(dict.fromkeys([
+        *DV_NAMES, "battery_capacity_kwh", *OBJ_NAMES, "endurance_h", "efficiency", "mission_success",
+        "first_violation", "final_soc", "total_mass_kg", "battery_chemistry",
+        "battery_series_cells", "battery_parallel_cells",
+    ]))
+    pareto = pd.DataFrame(rows, columns=pareto_columns)
+
+    hv_rows = []
+    ref = np.array([0.0, 250.0, 2.0, 0.0, opt_cfg.mtow_limit_kg + 250.0])
+    hv_indicator = pymoo["HV"](ref_point=ref)
+    for gen_idx, hist in enumerate(res.history, start=1):
+        feasible = hist.pop.get("feasible").ravel()
+        fvals = hist.pop.get("F")
+        hv = float(hv_indicator(fvals[feasible])) if np.any(feasible) else 0.0
+        hv_rows.append({"generation": gen_idx, "hypervolume": hv})
+    hv_log = pd.DataFrame(hv_rows)
+
+    out_dir = Path(opt_cfg.output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pareto.to_csv(out_dir / "pareto_front.csv", index=False)
+    hv_log.to_csv(out_dir / "hypervolume_log.csv", index=False)
+    return pareto, hv_log
+
+
+def select_knee_point(pareto: pd.DataFrame) -> pd.Series:
+    """Select a recommended compromise by distance to normalized utopia point."""
+
+    cols = ["neg_endurance_h", "fuel_burned_kg", "degradation_proxy", "neg_efficiency", "total_mass_kg"]
+    data = pareto[cols].astype(float)
+    span = (data.max() - data.min()).replace(0.0, 1.0)
+    normalized = (data - data.min()) / span
+    idx = (normalized**2).sum(axis=1).idxmin()
+    return pareto.loc[idx]
